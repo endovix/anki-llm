@@ -6,7 +6,7 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragra
 
 use crate::llm::pricing;
 
-use super::theme::THEME;
+use crate::tui::theme::THEME;
 
 /// An entry in the model picker's visible list.
 #[derive(Clone)]
