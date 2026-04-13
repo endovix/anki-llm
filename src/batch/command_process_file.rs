@@ -13,7 +13,7 @@ use crate::llm::pricing;
 use crate::llm::runtime::{RuntimeConfigArgs, build_runtime_config};
 use crate::template::fill_template;
 
-use super::controller::run_batch_controller;
+use super::controller::{ControllerRuntime, run_batch_controller};
 use super::engine::{EngineRunResult, IdExtractor, OnRowDone, ProcessFn};
 use super::events::{BatchPlan, BatchSummary, FailedRowInfo, InfoField, OutputMode, RowDescriptor};
 use super::file_mode::FileWriter;
@@ -94,7 +94,7 @@ impl BatchSession for FileSession {
             })
             .collect();
         let failed = failed_rows.len();
-        let cost = pricing::calculate_cost(&self.model, result.tokens.input, result.tokens.output);
+        let cost = pricing::calculate_cost(&self.model, result.usage.input, result.usage.output);
         let interrupted = result.interrupted || result.abort_reason.is_some();
         let can_retry_failed = failed > 0 && !interrupted && result.abort_reason.is_none();
 
@@ -104,11 +104,13 @@ impl BatchSession for FileSession {
             succeeded,
             failed,
             interrupted,
-            input_tokens: result.tokens.input,
-            output_tokens: result.tokens.output,
+            input_units: result.usage.input,
+            output_units: result.usage.output,
             cost,
             elapsed: result.elapsed,
-            model: self.model.clone(),
+            model: Some(self.model.clone()),
+            metrics_label: "Tokens",
+            show_cost: true,
             headline: "Batch complete".into(),
             completion_fields: vec![InfoField {
                 label: "Output".into(),
@@ -251,16 +253,18 @@ pub fn run(args: ProcessFileArgs) -> Result<()> {
         item_name_plural: "rows",
         rows: file_row_descriptors(&rows_to_process),
         run_total: rows_to_process.len(),
-        model: runtime.model.clone(),
-        prompt_path: prompt_path.display().to_string(),
-        output_mode: if let Some(ref field) = args.field {
+        model: Some(runtime.model.clone()),
+        prompt_path: Some(prompt_path.display().to_string()),
+        output_mode: Some(if let Some(ref field) = args.field {
             OutputMode::SingleField(field.clone())
         } else {
             OutputMode::JsonMerge
-        },
+        }),
         batch_size: runtime.batch_size,
         retries: runtime.retries,
         sample_prompt,
+        metrics_label: "Tokens",
+        show_cost: true,
         preflight_fields,
     };
 
@@ -295,7 +299,12 @@ pub fn run(args: ProcessFileArgs) -> Result<()> {
         model: runtime.model.clone(),
     });
 
-    let summary = run_batch_controller(plan, &runtime, rows_to_process, session)?;
+    let controller_runtime = ControllerRuntime {
+        batch_size: runtime.batch_size,
+        retries: runtime.retries,
+        model: Some(runtime.model.clone()),
+    };
+    let summary = run_batch_controller(plan, &controller_runtime, rows_to_process, session)?;
 
     if summary.failed > 0 {
         bail!(
